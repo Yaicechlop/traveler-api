@@ -42,10 +42,10 @@ class NotFoundApiError(ApiError):
 
 
 class VersionConflictApiError(ApiError):
-    def __init__(self, current_version: int) -> None:
+    def __init__(self, current_version: int, resource: str = "Travel plan") -> None:
         super().__init__(
             status_code=409,
-            error="Conflict: Travel plan was modified by another user",
+            error=f"Conflict: {resource} was modified by another user",
         )
         self.current_version = current_version
 

@@ -5,7 +5,7 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, StrictInt, field_validator, model_validator
 
 from app.schemas.validators import (
     MAX_BUDGET,
@@ -87,6 +87,7 @@ class UpdateLocationRequest(BaseModel):
     departure_date: datetime | None = None
     budget: Decimal | None = None
     notes: str | None = None
+    version: StrictInt
 
     @field_validator("name", mode="before")
     @classmethod
@@ -124,6 +125,13 @@ class UpdateLocationRequest(BaseModel):
     def check_departure_date(cls, v: Any) -> datetime | None:
         return validate_strict_datetime(v, "departure_date")
 
+    @field_validator("version")
+    @classmethod
+    def check_version(cls, v: int) -> int:
+        if v < 1:
+            raise ValueError("version must be at least 1")
+        return v
+
     @model_validator(mode="after")
     def check_date_range(self) -> "UpdateLocationRequest":
         if (
@@ -149,4 +157,5 @@ class LocationResponse(BaseModel):
     departure_date: datetime | None = None
     budget: JsonDecimal = None
     notes: str | None = None
+    version: int
     created_at: datetime

@@ -90,7 +90,7 @@ async def get_travel_plan_with_locations(
             """
             SELECT
                 id, travel_plan_id, name, address, latitude, longitude,
-                visit_order, arrival_date, departure_date, budget, notes, created_at
+                visit_order, arrival_date, departure_date, budget, notes, version, created_at
             FROM locations
             WHERE travel_plan_id = $1
             ORDER BY visit_order ASC

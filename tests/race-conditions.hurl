@@ -60,7 +60,9 @@ Content-Type: application/json
 
 HTTP 201
 [Captures]
+location_a_id: jsonpath "$.id"
 location_a_order: jsonpath "$.visit_order"
+location_a_version: jsonpath "$.version"
 
 POST {{host}}/api/travel-plans/{{race_plan_id}}/locations
 Content-Type: application/json
@@ -93,6 +95,32 @@ jsonpath "$.locations" count == 3
 jsonpath "$.locations[0].visit_order" == 1
 jsonpath "$.locations[1].visit_order" == 2
 jsonpath "$.locations[2].visit_order" == 3
+
+# Strategy 2b: Location optimistic locking conflict
+PUT {{host}}/api/locations/{{location_a_id}}
+Content-Type: application/json
+{
+  "name": "Location A Updated",
+  "budget": 120.00,
+  "version": {{location_a_version}}
+}
+
+HTTP 200
+[Asserts]
+jsonpath "$.version" == 2
+jsonpath "$.name" == "Location A Updated"
+
+PUT {{host}}/api/locations/{{location_a_id}}
+Content-Type: application/json
+{
+  "name": "Location A Stale Update",
+  "version": {{location_a_version}}
+}
+
+HTTP 409
+[Asserts]
+jsonpath "$.error" contains "Conflict"
+jsonpath "$.current_version" == 2
 
 # Strategy 3: Cascade Delete Race Condition Test
 DELETE {{host}}/api/travel-plans/{{race_plan_id}}

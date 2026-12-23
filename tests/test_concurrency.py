@@ -225,14 +225,104 @@ async def test_partial_update_cross_field_dates_and_edge_cases(
             },
         )
         assert loc_resp.status_code == 201
-        loc_id = loc_resp.json()["id"]
+        loc_data = loc_resp.json()
+        assert loc_data["version"] == 1
+        loc_id = loc_data["id"]
 
         # Partial location update setting departure_date before existing arrival_date
         bad_loc_update = await client.put(
             f"/api/locations/{loc_id}",
-            json={"departure_date": "2025-07-11T09:00:00Z"},
+            json={"departure_date": "2025-07-11T09:00:00Z", "version": loc_data["version"]},
         )
         assert bad_loc_update.status_code == 400
         assert "Validation error" in bad_loc_update.json()["error"]
+    finally:
+        await client.delete(f"/api/travel-plans/{plan_id}")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_location_optimistic_locking_updates(
+    client: httpx.AsyncClient,
+) -> None:
+    plan_resp = await client.post(
+        "/api/travel-plans",
+        json={"title": "Concurrent Location Update Plan"},
+    )
+    assert plan_resp.status_code == 201
+    plan_id = plan_resp.json()["id"]
+
+    try:
+        loc_resp = await client.post(
+            f"/api/travel-plans/{plan_id}/locations",
+            json={
+                "name": "Original Landmark",
+                "address": "1 Main Plaza",
+                "budget": 50.00,
+                "notes": "Initial notes",
+            },
+        )
+        assert loc_resp.status_code == 201
+        location = loc_resp.json()
+        location_id = location["id"]
+        assert location["version"] == 1
+
+        payloads = [
+            {
+                "name": "Client A Update",
+                "budget": 75.00,
+                "version": 1,
+            },
+            {
+                "name": "Client B Update",
+                "notes": "Updated by client B",
+                "version": 1,
+            },
+        ]
+
+        responses = await asyncio.gather(
+            *(client.put(f"/api/locations/{location_id}", json=body) for body in payloads)
+        )
+        statuses = [r.status_code for r in responses]
+        assert statuses.count(200) == 1, f"Expected exactly 1 winner, got {statuses}"
+        assert statuses.count(409) == 1, f"Expected exactly 1 conflict, got {statuses}"
+
+        winner = next(r.json() for r in responses if r.status_code == 200)
+        conflict = next(r.json() for r in responses if r.status_code == 409)
+
+        assert winner["version"] == 2
+        assert winner["address"] == "1 Main Plaza"
+        assert "Conflict" in conflict["error"]
+        assert conflict["current_version"] == 2
+
+        # Verify persisted state matches the winning update without data loss
+        details_resp = await client.get(f"/api/travel-plans/{plan_id}")
+        assert details_resp.status_code == 200
+        locations = details_resp.json()["locations"]
+        assert len(locations) == 1
+        persisted = locations[0]
+        assert persisted["id"] == location_id
+        assert persisted["version"] == 2
+        assert persisted["name"] == winner["name"]
+        assert persisted["budget"] == winner["budget"]
+        assert persisted["notes"] == winner["notes"]
+        assert persisted["address"] == "1 Main Plaza"
+
+        # Verify subsequent stale-version update fails with 409 and preserves winner
+        stale_resp = await client.put(
+            f"/api/locations/{location_id}",
+            json={"name": "Late Stale Update", "version": 1},
+        )
+        assert stale_resp.status_code == 409
+        assert stale_resp.json()["current_version"] == 2
+
+        # Verify update with current version succeeds and increments version
+        refresh_resp = await client.put(
+            f"/api/locations/{location_id}",
+            json={"notes": "Post-refresh update", "version": 2},
+        )
+        assert refresh_resp.status_code == 200
+        assert refresh_resp.json()["version"] == 3
+        assert refresh_resp.json()["name"] == winner["name"]
+        assert refresh_resp.json()["notes"] == "Post-refresh update"
     finally:
         await client.delete(f"/api/travel-plans/{plan_id}")
