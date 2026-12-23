@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Allow logical replication connections for repuser to the target database using SCRAM-SHA-256.
-printf 'host "%s" repuser 0.0.0.0/0 scram-sha-256\n' "$POSTGRES_DB" >> "${PGDATA}/pg_hba.conf"
+# Allow physical streaming replication connections for repuser using SCRAM-SHA-256.
+# PostgreSQL's "all" database keyword does not match the "replication" pseudo-database.
+HBA_FILE="${PGDATA}/pg_hba.conf"
+HBA_RULE="host replication repuser 0.0.0.0/0 scram-sha-256"
+
+if ! grep -Fqx "$HBA_RULE" "$HBA_FILE"; then
+  printf '\n%s\n' "$HBA_RULE" >> "$HBA_FILE"
+fi

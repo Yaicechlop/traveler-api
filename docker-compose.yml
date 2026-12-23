@@ -1,7 +1,7 @@
 name: traveler_planner
 
 services:
-  # PostgreSQL 17 publisher (master) database service with logical replication enabled
+  # PostgreSQL 17 primary (master) database service with physical streaming replication enabled
   db:
     image: postgres:17-alpine
     container_name: traveler_db
@@ -11,15 +11,15 @@ services:
       - "-c"
       - "listen_addresses=*"
       - "-c"
-      - "wal_level=logical"
+      - "wal_level=replica"
       - "-c"
-      - "max_replication_slots=10"
+      - "hot_standby=on"
       - "-c"
       - "max_wal_senders=10"
       - "-c"
-      - "max_logical_replication_workers=4"
+      - "max_replication_slots=10"
       - "-c"
-      - "max_worker_processes=10"
+      - "wal_keep_size=64MB"
     # Database credentials interpolated from .env (no hardcoded literals)
     environment:
       POSTGRES_DB: ${DB_NAME:?DB_NAME must be set in .env}
@@ -62,37 +62,33 @@ services:
     security_opt:
       - "no-new-privileges:true"
 
-  # PostgreSQL 17 subscriber (replica) database service receiving logical replication from db
+  # PostgreSQL 17 physical standby (replica) database service streaming WAL asynchronously from db
   db_sub:
     image: postgres:17-alpine
     container_name: traveler_replica
     restart: unless-stopped
+    entrypoint: ["bash", "/docker-entrypoint-replications/replica-entrypoint.sh"]
     command:
-      - "postgres"
       - "-c"
       - "listen_addresses=*"
       - "-c"
-      - "wal_level=logical"
+      - "wal_level=replica"
       - "-c"
-      - "max_replication_slots=10"
+      - "hot_standby=on"
       - "-c"
       - "max_wal_senders=10"
       - "-c"
-      - "max_logical_replication_workers=4"
-      - "-c"
-      - "max_worker_processes=10"
+      - "max_replication_slots=10"
     # Database credentials interpolated from .env (no hardcoded literals)
     environment:
       POSTGRES_DB: ${DB_NAME:?DB_NAME must be set in .env}
       POSTGRES_USER: ${DB_USER:?DB_USER must be set in .env}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
-    # Named volume for replica data and read-only mounts for schema migrations and subscriber replication setup
+    # Named volume for cloned physical cluster data and read-only mount for replica entrypoint script
     volumes:
       - pgdata_replica:/var/lib/postgresql/data
-      - ./db/migrations:/docker-entrypoint-migrations:ro
       - ./db/replications/subscriber:/docker-entrypoint-replications:ro
-      - ./db/replications/common:/docker-entrypoint-initdb.d:ro
-    # Wait until the publisher database is healthy before initializing the subscriber
+    # Wait until the primary database is healthy before cloning and starting the standby replica
     depends_on:
       db:
         condition: service_healthy
