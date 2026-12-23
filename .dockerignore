@@ -1,0 +1,27 @@
+# Version control and environment files
+.git
+.gitignore
+.env
+.env.*
+
+# Virtual environments, local DB data, and Python caches
+.venv
+local-pg
+__pycache__
+**/__pycache__
+*.py[cod]
+**/*.py[cod]
+.pytest_cache
+
+# Tests, documentation, and local scripts
+tests
+docs
+*.ps1
+*.md
+
+# Logs, data exports, and documents
+*.log
+*.csv
+*.json
+*.docx
+*.pdf

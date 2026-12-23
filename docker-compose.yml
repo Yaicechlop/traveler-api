@@ -1,0 +1,118 @@
+name: traveler_planner
+
+services:
+  # PostgreSQL 17 database service with persistent storage and automatic schema initialization
+  db:
+    image: postgres:17-alpine
+    container_name: traveler_db
+    restart: unless-stopped
+    # Database credentials interpolated from .env (no hardcoded literals)
+    environment:
+      POSTGRES_DB: ${DB_NAME:?DB_NAME must be set in .env}
+      POSTGRES_USER: ${DB_USER:?DB_USER must be set in .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    # Named volume for persistent data and read-only mount for initial schema setup
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./app/db/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    # Bind only to loopback on the host; shift DB_HOST_PORT in .env if local 5432 is busy
+    ports:
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
+    # Readiness check using container environment variables directly
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - traveler_network
+    # CPU and memory resource limits and reservations
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    # Bounded JSON log rotation
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Prevent privilege escalation inside the container
+    security_opt:
+      - "no-new-privileges:true"
+
+  # FastAPI application service running as non-root with a read-only root filesystem
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: runtime
+    container_name: traveler_api
+    restart: unless-stopped
+    user: "1000:1000"
+    read_only: true
+    # Ephemeral writable /tmp mount for temporary runtime files
+    tmpfs:
+      - /tmp
+    # Application settings matching app/config.py; DB connection always targets db:5432 inside Docker
+    environment:
+      APP_HOST: "0.0.0.0"
+      APP_PORT: "4567"
+      DB_HOST: "db"
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:?DB_NAME must be set in .env}
+      DB_USER: ${DB_USER:?DB_USER must be set in .env}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+      DB_POOL_MIN: ${DB_POOL_MIN:-2}
+      DB_POOL_MAX: ${DB_POOL_MAX:-20}
+      AUTO_INIT_SCHEMA: ${AUTO_INIT_SCHEMA:-true}
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    # Wait until PostgreSQL passes its healthcheck before starting the API
+    depends_on:
+      db:
+        condition: service_healthy
+    # Expose API on host port APP_PORT (defaults to 4567) mapped to container port 4567
+    ports:
+      - "${APP_PORT:-4567}:4567"
+    # Liveness/readiness check against /health using Python stdlib
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4567/health', timeout=5).read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - traveler_network
+    # CPU and memory resource limits and reservations
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    # Bounded JSON log rotation
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Prevent privilege escalation inside the container
+    security_opt:
+      - "no-new-privileges:true"
+
+# Persistent named volumes
+volumes:
+  pgdata:
+
+# Isolated bridge network for internal service communication
+networks:
+  traveler_network:
+    driver: bridge
