@@ -78,12 +78,13 @@ if [ ! -s "${PGDATA}/PG_VERSION" ]; then
     -P \
     -R
 
-  # Ensure walreceiver retains replication credentials in postgresql.auto.conf across restarts.
+  # Strip inherited synchronous_standby_names from the primary's postgresql.auto.conf
+  # and write a deterministic primary_conninfo with application_name=walreceiver.
   AUTO_CONF="${PGDATA}/postgresql.auto.conf"
-  if ! grep -Eq "^primary_conninfo = '.*password=" "$AUTO_CONF"; then
-    printf "primary_conninfo = 'host=%s port=%s user=%s password=%s'\n" \
-      "$PRIMARY_HOST" "$PRIMARY_PORT" "$REP_USER" "$REP_PASS" >> "$AUTO_CONF"
-  fi
+  sed -i '/^synchronous_standby_names[[:space:]]*=/d' "$AUTO_CONF"
+  sed -i '/^primary_conninfo[[:space:]]*=/d' "$AUTO_CONF"
+  printf "primary_conninfo = 'host=%s port=%s user=%s password=%s application_name=walreceiver'\n" \
+    "$PRIMARY_HOST" "$PRIMARY_PORT" "$REP_USER" "$REP_PASS" >> "$AUTO_CONF"
 
   # Ensure standby.signal and strict PGDATA permissions are set.
   run_as_postgres touch "${PGDATA}/standby.signal"

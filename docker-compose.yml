@@ -1,7 +1,7 @@
 name: traveler_planner
 
 services:
-  # PostgreSQL 17 primary (master) database service with physical streaming replication enabled
+  # PostgreSQL 17 primary (master) database service with synchronous physical streaming replication enabled
   db:
     image: postgres:17-alpine
     container_name: traveler_db
@@ -20,6 +20,8 @@ services:
       - "max_replication_slots=10"
       - "-c"
       - "wal_keep_size=64MB"
+      - "-c"
+      - "synchronous_commit=on"
     # Database credentials interpolated from .env (no hardcoded literals)
     environment:
       POSTGRES_DB: ${DB_NAME:?DB_NAME must be set in .env}
@@ -62,7 +64,7 @@ services:
     security_opt:
       - "no-new-privileges:true"
 
-  # PostgreSQL 17 physical standby (replica) database service streaming WAL asynchronously from db
+  # PostgreSQL 17 synchronous physical standby (replica) database service streaming WAL from db
   db_sub:
     image: postgres:17-alpine
     container_name: traveler_replica
@@ -150,9 +152,11 @@ services:
       AUTO_INIT_SCHEMA: "false"
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUNBUFFERED: "1"
-    # Wait until PostgreSQL passes its healthcheck before starting the API
+    # Wait until both the primary and synchronous standby pass their healthchecks before starting the API
     depends_on:
       db:
+        condition: service_healthy
+      db_sub:
         condition: service_healthy
     # Expose API on host port APP_PORT (defaults to 4567) mapped to container port 4567
     ports:
