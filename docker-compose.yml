@@ -1,23 +1,104 @@
 name: traveler_planner
 
 services:
-  # PostgreSQL 17 database service with persistent storage and automatic schema initialization
+  # PostgreSQL 17 publisher (master) database service with logical replication enabled
   db:
     image: postgres:17-alpine
     container_name: traveler_db
     restart: unless-stopped
+    command:
+      - "postgres"
+      - "-c"
+      - "listen_addresses=*"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_replication_slots=10"
+      - "-c"
+      - "max_wal_senders=10"
+      - "-c"
+      - "max_logical_replication_workers=4"
+      - "-c"
+      - "max_worker_processes=10"
     # Database credentials interpolated from .env (no hardcoded literals)
     environment:
       POSTGRES_DB: ${DB_NAME:?DB_NAME must be set in .env}
       POSTGRES_USER: ${DB_USER:?DB_USER must be set in .env}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
-    # Named volume for persistent data and read-only mount for initial schema setup
+    # Named volume for persistent data and read-only mounts for schema migrations and publisher replication setup
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./app/db/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+      - ./db/migrations:/docker-entrypoint-migrations:ro
+      - ./db/replications/publisher:/docker-entrypoint-replications:ro
+      - ./db/replications/common:/docker-entrypoint-initdb.d:ro
     # Bind only to loopback on the host; shift DB_HOST_PORT in .env if local 5432 is busy
     ports:
       - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
+    # Readiness check using container environment variables directly
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - traveler_network
+    # CPU and memory resource limits and reservations
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 1G
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    # Bounded JSON log rotation
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Prevent privilege escalation inside the container
+    security_opt:
+      - "no-new-privileges:true"
+
+  # PostgreSQL 17 subscriber (replica) database service receiving logical replication from db
+  db_sub:
+    image: postgres:17-alpine
+    container_name: traveler_replica
+    restart: unless-stopped
+    command:
+      - "postgres"
+      - "-c"
+      - "listen_addresses=*"
+      - "-c"
+      - "wal_level=logical"
+      - "-c"
+      - "max_replication_slots=10"
+      - "-c"
+      - "max_wal_senders=10"
+      - "-c"
+      - "max_logical_replication_workers=4"
+      - "-c"
+      - "max_worker_processes=10"
+    # Database credentials interpolated from .env (no hardcoded literals)
+    environment:
+      POSTGRES_DB: ${DB_NAME:?DB_NAME must be set in .env}
+      POSTGRES_USER: ${DB_USER:?DB_USER must be set in .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    # Named volume for replica data and read-only mounts for schema migrations and subscriber replication setup
+    volumes:
+      - pgdata_replica:/var/lib/postgresql/data
+      - ./db/migrations:/docker-entrypoint-migrations:ro
+      - ./db/replications/subscriber:/docker-entrypoint-replications:ro
+      - ./db/replications/common:/docker-entrypoint-initdb.d:ro
+    # Wait until the publisher database is healthy before initializing the subscriber
+    depends_on:
+      db:
+        condition: service_healthy
+    # Bind only to loopback on the host; shift DB_REPLICA_HOST_PORT in .env if 55432 is busy
+    ports:
+      - "127.0.0.1:${DB_REPLICA_HOST_PORT:-55432}:5432"
     # Readiness check using container environment variables directly
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
@@ -70,7 +151,7 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
       DB_POOL_MIN: ${DB_POOL_MIN:-2}
       DB_POOL_MAX: ${DB_POOL_MAX:-20}
-      AUTO_INIT_SCHEMA: ${AUTO_INIT_SCHEMA:-true}
+      AUTO_INIT_SCHEMA: "false"
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONUNBUFFERED: "1"
     # Wait until PostgreSQL passes its healthcheck before starting the API
@@ -111,6 +192,7 @@ services:
 # Persistent named volumes
 volumes:
   pgdata:
+  pgdata_replica:
 
 # Isolated bridge network for internal service communication
 networks:
